@@ -1,12 +1,13 @@
 # Network Ping Pro
 
+> [فارسی](README_fa.md)
+
 A command-line network diagnostic tool for testing **ICMP, TCP and HTTP
 connectivity and latency** from your own machine — no monitoring server,
 no account, no external service.
 
 [![CI](https://github.com/erffanhub-00/Network-Ping-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/erffanhub-00/Network-Ping-Pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](CHANGELOG.md)
 
 > **Installation:** [INSTALL.md](INSTALL.md)
 > **Full usage reference:** [USAGE.md](USAGE.md)
@@ -18,7 +19,7 @@ network-ping-pro -m TCP google.com:443
 network-ping-pro -m HTTP https://example.com
 ```
 
----
+The useful core of this tool was rebuilt as [net-tester](https://github.com/erffanhub-00/net-tester) (Go, GUI); this repo remains the original Python implementation.
 
 ## Features
 
@@ -74,8 +75,6 @@ jitter. Stage stats with a single sample (DNS is measured once) repeat
 that sample as avg/min/max/p50/p95/p99; the `samples` field in the
 JSON/CSV output says how many measurements back the numbers.
 
----
-
 ## Installation
 
 Requires **Python 3.9+**. HTTP testing additionally needs `curl`;
@@ -107,8 +106,6 @@ python -m network_ping_pro google.com
 # or
 python network_ping_pro.py google.com
 ```
-
----
 
 ## Usage
 
@@ -171,8 +168,6 @@ export NPP_PROXY_PASS='secret'
 network-ping-pro -m HTTP --proxy socks5://127.0.0.1:10808 https://example.com
 ```
 
----
-
 ## Project structure
 
 ```text
@@ -202,8 +197,6 @@ Network-Ping-Pro/
 └── LICENSE
 ```
 
----
-
 ## Development
 
 ```bash
@@ -216,29 +209,6 @@ the ICMP/TCP/HTTP engines, proxy handling, CSV/JSON export and the
 package layout and entry points. Network-dependent tests are marked
 `network` and can be skipped with `python -m pytest -q -m "not network"`.
 
----
-
-## فارسی | Persian
-
-**Network Ping Pro** ابزار خط فرمان برای تست شبکه با Python است؛
-روی کامپیوتر خودت اجرا می‌شود و به سرویس مانیتورینگ خارجی نیاز ندارد.
-
-```bash
-pip install .
-network-ping-pro google.com
-```
-
-سه روش تست دارد: **ICMP** (پینگ معمولی)، **TCP** (اتصال به پورت،
-مثل ۴۴۳) و **HTTP** (با curl، با دنبال‌کردن ریدایرکت). برای هر مقصد
-میانگین/حداقل/حداکثر latency، جیتر، P95/P99، درصد Packet Loss و یک
-Score صفر تا صد گزارش می‌شود. Score یک معیار سفارشی برای مقایسه
-نتیجه‌ها داخل همین ابزار است، نه یک بنچمارک استاندارد. خروجی CSV و
-JSON، حالت quiet برای اسکریپت، و پروکسی برای HTTP هم پشتیبانی می‌شود.
-راهنمای کامل نصب در [INSTALL.md](INSTALL.md) و راهنمای استفاده در
-[USAGE.md](USAGE.md) است.
-
----
-
 ## License
 
 This project is licensed under the **MIT License** — see [LICENSE](LICENSE).
@@ -246,6 +216,7 @@ This project is licensed under the **MIT License** — see [LICENSE](LICENSE).
 ---
 
 ## Me
+
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)
 [![Twitter](https://img.shields.io/badge/Twitter-@Erffanhub__00-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/Erffanhub_00)
 [![Gist](https://img.shields.io/badge/Gist-Profile-000000?style=for-the-badge&logo=github)](https://gist.github.com/erffanhub-00)
