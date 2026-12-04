@@ -4,6 +4,9 @@
 
 ابزار خط فرمان برای تشخیص شبکه با Python؛ اتصال و تاخیر **ICMP ،TCP و HTTP** را از روی کامپیوتر خودت تست می‌کند — بدون سرور مانیتورینگ، بدون حساب کاربری، بدون سرویس خارجی.
 
+[![CI](https://github.com/erffanhub-00/Network-Ping-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/erffanhub-00/Network-Ping-Pro/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 > **راهنمای نصب:** [INSTALL.md](INSTALL.md)
 > **مرجع کامل استفاده:** [USAGE.md](USAGE.md)
 > **تاریخچه تغییرات:** [CHANGELOG.md](CHANGELOG.md)
