@@ -382,15 +382,22 @@ class TestProxyURL:
         assert url == 'socks5://127.0.0.1:10808'
 
     def test_proxy_with_credentials(self):
+        # Credentials must never be embedded in the URL (argv/log
+        # exposure); they travel in the curl stdin config instead.
         PingEngine.set_proxy('socks5://127.0.0.1:10808', 'user', 'pass')
         url = PingEngine._build_proxy_url()
-        assert 'user:pass@' in url
+        assert url == 'socks5://127.0.0.1:10808'
+        assert 'pass' not in url
+        config = PingEngine._proxy_curl_config()
+        assert 'proxy = "socks5://127.0.0.1:10808"' in config
+        assert 'proxy-user = "user:pass"' in config
 
-    def test_proxy_credentials_url_encoded(self):
+    def test_proxy_credentials_in_config_only(self):
         PingEngine.set_proxy('http://127.0.0.1:8080', 'user@name', 'p@ss:word')
         url = PingEngine._build_proxy_url()
-        assert 'user%40name' in url
-        assert 'p%40ss%3Aword' in url
+        assert 'p@ss' not in url and 'user@name' not in url
+        config = PingEngine._proxy_curl_config()
+        assert 'proxy-user = "user@name:p@ss:word"' in config
 
     def test_ipv6_proxy_wrapped(self):
         PingEngine.set_proxy('socks5://[::1]:1080')
@@ -1223,11 +1230,13 @@ class TestProxyPasswordNotLogged:
 
         with patch.object(PingEngine, 'ping_host', side_effect=fake_ping):
             rc = runner.run()
-        assert rc == 0
+        # Credentials embedded in --proxy are rejected outright:
+        # they are already exposed in this process's argv/history.
+        assert rc == 2
         captured = capsys.readouterr()
         assert 's3cret' not in captured.out
         assert 's3cret' not in captured.err
-        assert 'socks5://127.0.0.1:10808' in captured.out
+        assert 'embedded in --proxy' in captured.out
 
 
 # ============================================================

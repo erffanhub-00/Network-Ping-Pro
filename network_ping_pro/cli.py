@@ -66,8 +66,9 @@ Notes:
                    help='Concurrent workers (1-50, default: 10)')
 
     p.add_argument('--proxy', metavar='URL',
-                   help='Proxy URL (http/https/socks4/socks5). Applies to '
-                        'HTTP method only. Example: socks5://127.0.0.1:10808')
+                   help='Proxy URL (http/https/socks4/socks5) without '
+                        'embedded credentials. Applies to HTTP method '
+                        'only. Example: socks5://127.0.0.1:10808')
     p.add_argument('--proxy-user', help='Proxy username')
     p.add_argument('--proxy-pass',
                    help='Proxy password. Prefer the NPP_PROXY_PASS '
@@ -103,16 +104,28 @@ def clamp_args(args):
     return args
 
 
+# Cap on an imported targets file (C5/C12).
+MAX_TARGETS_FILE_BYTES = 1024 * 1024
+
+
 def load_targets_from_file(path: str) -> List[str]:
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
+    if os.path.getsize(path) > MAX_TARGETS_FILE_BYTES:
+        raise ValueError(
+            f'targets file too large (limit {MAX_TARGETS_FILE_BYTES} bytes)')
     out = []
     with open(path, 'r', encoding='utf-8') as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            out.append(line)
+        # Bounded read as well as the size check (file may grow).
+        text = f.read(MAX_TARGETS_FILE_BYTES + 1)
+    if len(text.encode('utf-8', 'ignore')) > MAX_TARGETS_FILE_BYTES:
+        raise ValueError(
+            f'targets file too large (limit {MAX_TARGETS_FILE_BYTES} bytes)')
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        out.append(line)
     return out
 
 
@@ -127,6 +140,10 @@ def main(argv=None) -> int:
 
     # Proxy password from the environment, so it never has to appear
     # on the command line (visible via ps / shell history).
+    if args.proxy_pass is not None:
+        print('Warning: --proxy-pass is visible in the process list '
+              'and shell history; prefer NPP_PROXY_PASS.',
+              file=sys.stderr)
     if args.proxy_pass is None:
         args.proxy_pass = os.environ.get('NPP_PROXY_PASS')
 

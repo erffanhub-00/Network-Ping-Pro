@@ -2,6 +2,8 @@
 
 import csv
 import json
+import os
+import re
 import sys
 import threading
 import time
@@ -19,6 +21,40 @@ from .targets import TargetParser
 from .version import __version__
 
 
+# Total probes per run (targets x count) cap against traffic
+# amplification from an imported list (C5).
+MAX_TOTAL_PROBES = 20000
+
+_CSV_FORMULA_RE = re.compile(r'^\s*[=+\-@\t\r]')
+
+
+def csv_safe(value):
+    """Neutralize spreadsheet formula injection in a CSV cell (C8)."""
+    if isinstance(value, str) and _CSV_FORMULA_RE.match(value):
+        return "'" + value
+    return value
+
+
+def _open_export(path: str, newline=None):
+    """Open an export file without following a planted symlink (H5).
+
+    New files are created 0600; on POSIX an existing file is also
+    tightened to 0600 since results can list internal hosts.
+    """
+    if os.path.islink(path):
+        raise OSError(f'refusing to write through symlink: {path}')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, 'O_NOFOLLOW'):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    try:
+        if hasattr(os, 'fchmod'):
+            os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    return os.fdopen(fd, 'w', newline=newline, encoding='utf-8')
+
+
 class PingRunner:
 
     def __init__(self, args):
@@ -28,15 +64,28 @@ class PingRunner:
 
     def _log(self, msg: str, color: str = Color.RESET):
         ts = datetime.now().strftime('%H:%M:%S')
+        # Strip control/ANSI sequences from untrusted strings (H6).
+        msg = Renderer.sanitize(msg)
         # In quiet mode stdout is machine-readable output; logs go to stderr.
         stream = sys.stderr if getattr(self.args, 'quiet', False) else sys.stdout
         print(f"{Color.GRAY}[{ts}]{Color.RESET} {color}{msg}{Color.RESET}", file=stream)
 
     def run(self) -> int:
         started = time.time()
-        targets = TargetParser.parse_sites(self.args.targets)
+        try:
+            targets = TargetParser.parse_sites(self.args.targets)
+        except ValueError as e:
+            self._log(str(e), Color.RED)
+            return 2
         if not targets:
             self._log("No valid targets found.", Color.RED)
+            return 2
+        if len(targets) * self.args.count > MAX_TOTAL_PROBES:
+            self._log(
+                f"Too many probes: {len(targets)} targets x "
+                f"{self.args.count} pings exceeds the limit of "
+                f"{MAX_TOTAL_PROBES}; lower -c or split the list.",
+                Color.RED)
             return 2
 
         for bad in TargetParser.last_skipped:
@@ -49,6 +98,18 @@ class PingRunner:
                     raise ValueError(f"unsupported scheme: {parsed.scheme}")
                 if not parsed.hostname or not parsed.port:
                     raise ValueError("host or port missing")
+                # Embedded credentials are already exposed in argv /
+                # shell history for this process (C2); refuse them so
+                # users switch to --proxy-user + NPP_PROXY_PASS.
+                if parsed.username or parsed.password:
+                    raise ValueError(
+                        "credentials embedded in --proxy are not "
+                        "accepted; use --proxy-user and NPP_PROXY_PASS")
+                for cred in (self.args.proxy_user, self.args.proxy_pass):
+                    if cred and any(ord(c) < 32 or ord(c) == 127
+                                    for c in cred):
+                        raise ValueError(
+                            "proxy credentials contain control characters")
                 PingEngine.set_proxy(self.args.proxy,
                                      self.args.proxy_user, self.args.proxy_pass)
                 # Log the proxy without credentials: a password in the
@@ -84,14 +145,17 @@ class PingRunner:
             Renderer.print_summary(results, elapsed)
         else:
             for r in results:
+                target = Renderer.sanitize(r.target)
+                status = Renderer.sanitize(r.status or '')
                 if r.test_success and r.times:
                     avg = r.avg if r.avg is not None else 0.0
                     score = r.score if r.score is not None else 0.0
-                    print(f"OK    {r.target:<40} "
+                    print(f"OK    {target:<40} "
                           f"score={score:>5.1f} avg={avg:>7.1f}ms "
-                          f"loss={r.packet_loss:>4.0f}% {r.status}")
+                          f"loss={r.packet_loss:>4.0f}% {status}")
                 else:
-                    print(f"FAIL  {r.target:<40} {r.status}  {r.error or ''}")
+                    print(f"FAIL  {target:<40} {status}  "
+                          f"{Renderer.sanitize(r.error or '')}")
 
         export_ok = True
         if self.args.output_csv:
@@ -168,7 +232,7 @@ class PingRunner:
 
     def _export_csv(self, path: str) -> bool:
         try:
-            with open(path, 'w', newline='', encoding='utf-8') as f:
+            with _open_export(path, newline='') as f:
                 w = csv.writer(f)
                 w.writerow([
                     'Rank', 'Target', 'Method',
@@ -188,7 +252,7 @@ class PingRunner:
                             f"{code}:{cnt}"
                             for code, cnt in sorted(r.http_status_distribution.items())
                         )
-                    w.writerow([
+                    w.writerow([csv_safe(v) for v in [
                         r.rank if r.rank else '',
                         r.target, r.method,
                         r.reachable, r.test_success,
@@ -206,7 +270,7 @@ class PingRunner:
                         r.total.avg if r.total.avg is not None else '',
                         r.http_status if r.http_status else '',
                         dist_str,
-                    ])
+                    ]])
             self._log(f"CSV → {path}", Color.GREEN)
             return True
         except Exception as e:
@@ -225,7 +289,7 @@ class PingRunner:
                 'total': len(self.results),
                 'results': [asdict(r) for r in self.results],
             }
-            with open(path, 'w', encoding='utf-8') as f:
+            with _open_export(path) as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             self._log(f"JSON → {path}", Color.GREEN)
             return True

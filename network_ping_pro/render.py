@@ -12,6 +12,16 @@ from .version import __author__, __version__
 class Renderer:
 
     @staticmethod
+    def sanitize(s) -> str:
+        """Strip control/ANSI sequences from untrusted strings (H6)."""
+        if s is None:
+            return ''
+        return ''.join(
+            c if (ord(c) >= 32 and ord(c) != 127) else ' '
+            for c in str(s)
+        )
+
+    @staticmethod
     def visible_len(s: str) -> int:
         return len(re.sub(r'\033\[[0-9;]*m', '', s))
 
@@ -63,8 +73,8 @@ class Renderer:
         sys.stdout.write(
             f"\r  {Color.CYAN}[{bar}]{Color.RESET} "
             f"{current:>{len(str(total))}}/{total}  "
-            f"{Renderer.truncate(target, 28):<28} "
-            f"{Color.DIM}{Renderer.truncate(status, 18):<18}{Color.RESET}"
+            f"{Renderer.truncate(Renderer.sanitize(target), 28):<28} "
+            f"{Color.DIM}{Renderer.truncate(Renderer.sanitize(status), 18):<18}{Color.RESET}"
         )
         sys.stdout.flush()
 
@@ -172,21 +182,21 @@ class Renderer:
 
             gc = Renderer.grade_color(grade)
             sc = Renderer.status_color(status)
-            target_trunc = Renderer.truncate(r.target, 28)
+            target_trunc = Renderer.truncate(Renderer.sanitize(r.target), 28)
 
             row_cells = [
                 Renderer.pad(f"{Color.DIM}{rank}{Color.RESET}", 3, 'right'),
                 Renderer.pad(target_trunc, 28, 'left'),
-                Renderer.pad(f"{Color.DIM}{r.method}{Color.RESET}", 9, 'left'),
+                Renderer.pad(f"{Color.DIM}{Renderer.sanitize(r.method)}{Color.RESET}", 9, 'left'),
                 Renderer.pad(f"{Color.BOLD}{score}{Color.RESET}", 5, 'right'),
-                Renderer.pad(f"{gc}{grade}{Color.RESET}", 10, 'left'),
+                Renderer.pad(f"{gc}{Renderer.sanitize(grade)}{Color.RESET}", 10, 'left'),
                 Renderer.pad(avg, 8, 'right'),
                 Renderer.pad(mn, 7, 'right'),
                 Renderer.pad(mx, 7, 'right'),
                 Renderer.pad(jit, 7, 'right'),
                 Renderer.pad(p95, 7, 'right'),
                 Renderer.pad(loss, 6, 'right'),
-                Renderer.pad(f"{sc}{status}{Color.RESET}", 20, 'left'),
+                Renderer.pad(f"{sc}{Renderer.sanitize(status)}{Color.RESET}", 20, 'left'),
             ]
             print(f"{Color.BLUE}│{Color.RESET} " + '  '.join(row_cells) + f" {Color.BLUE}│{Color.RESET}")
 
@@ -209,7 +219,7 @@ class Renderer:
 
         name_w = min(28, max(len(r.target) for r in ok_sorted))
         for r in ok_sorted:
-            name = Renderer.truncate(r.target, name_w).ljust(name_w)
+            name = Renderer.truncate(Renderer.sanitize(r.target), name_w).ljust(name_w)
             bar = Renderer.latency_bar(r.avg, max_avg, 24)
             value = f"{r.avg:>7.1f} ms"
             print(f"  {name}  {bar}  {value}")
@@ -246,14 +256,14 @@ class Renderer:
         if latency_ok:
             lowest = min(latency_ok, key=lambda r: r.avg)
             highest = max(latency_ok, key=lambda r: r.avg)
-            row("Lowest latency", f"{lowest.target}  ({lowest.avg:.1f} ms)", Color.GREEN)
-            row("Highest latency", f"{highest.target}  ({highest.avg:.1f} ms)", Color.YELLOW)
+            row("Lowest latency", f"{Renderer.sanitize(lowest.target)}  ({lowest.avg:.1f} ms)", Color.GREEN)
+            row("Highest latency", f"{Renderer.sanitize(highest.target)}  ({highest.avg:.1f} ms)", Color.YELLOW)
 
         if score_ok:
             best = max(score_ok, key=lambda r: r.score)
             grade = best.grade or "Unknown"
             row("Highest score",
-                f"{best.target}  ({best.score:.1f} — {grade})",
+                f"{Renderer.sanitize(best.target)}  ({best.score:.1f} — {Renderer.sanitize(grade)})",
                 Color.CYAN)
 
         mixed = [r for r in test_ok
@@ -266,17 +276,17 @@ class Renderer:
                     f"{code}×{cnt}"
                     for code, cnt in sorted(r.http_status_distribution.items())
                 )
-                line = f"    • {Renderer.truncate(r.target, 24):<24} {parts}"
+                line = f"    • {Renderer.truncate(Renderer.sanitize(r.target), 24):<24} {parts}"
                 print(f"  {Color.CYAN}│{Color.RESET} {line}")
 
         if failed:
             print(f"  {Color.CYAN}├──────────────────────────────────────────────────────┤{Color.RESET}")
             print(f"  {Color.CYAN}│{Color.RESET} {Color.RED}Failures:{Color.RESET}")
             for r in failed[:8]:
-                err = r.error or 'no details'
+                err = Renderer.sanitize(r.error or 'no details')
                 line = (
-                    f"    • {Renderer.truncate(r.target, 24):<24} "
-                    f"[{r.status}]  {Color.DIM}{Renderer.truncate(err, 28)}{Color.RESET}"
+                    f"    • {Renderer.truncate(Renderer.sanitize(r.target), 24):<24} "
+                    f"[{Renderer.sanitize(r.status)}]  {Color.DIM}{Renderer.truncate(err, 28)}{Color.RESET}"
                 )
                 print(f"  {Color.CYAN}│{Color.RESET} {line}")
             if len(failed) > 8:

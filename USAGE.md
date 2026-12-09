@@ -77,6 +77,10 @@ Rules:
   skipped and reported as `Skipped invalid target: ...`.
 - A host starting with `-` is always rejected, so a targets file can
   never inject options into the `ping` command.
+- Only `http`/`https` URLs are accepted (no `file:`, `ftp:`, etc.),
+  and credentials embedded in a target URL are rejected.
+- Caps: at most 500 targets per run, a targets file of at most
+  1 MiB, and at most 20,000 total probes (targets x `-c`).
 
 ---
 
@@ -383,9 +387,11 @@ export NPP_PROXY_PASS='secret'
 network-ping-pro -m HTTP --proxy socks5://127.0.0.1:10808 https://example.com
 ```
 
-A password can also be embedded in the proxy URL
-(`socks5://user:pass@host:port`); it is URL-encoded before being
-passed to curl and is never logged.
+Credentials embedded in the proxy URL
+(`socks5://user:pass@host:port`) are rejected, because they are
+already visible in the process list and shell history. Use
+`--proxy-user` plus `NPP_PROXY_PASS`; the password is handed to
+curl through its stdin config, never as a command-line argument.
 
 ---
 

@@ -1,14 +1,16 @@
 """Measurement engines: ICMP (system ping), TCP connect and HTTP (curl)."""
 
+import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import threading
 import time
 from collections import Counter
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 from .dns import DNSResolver
 from .models import PingResult, StageStats
@@ -41,9 +43,41 @@ class PingEngine:
         PingEngine.PROXY_USER = None
         PingEngine.PROXY_PASS = None
 
+    # Trusted directories for system binaries (H4): a fake ping/curl
+    # earlier in PATH (e.g. in an untrusted working directory) must
+    # never be executed.
+    _TRUSTED_DIRS_POSIX = (
+        '/usr/bin', '/bin', '/usr/sbin', '/sbin',
+        '/usr/local/bin', '/opt/homebrew/bin', '/opt/local/bin',
+    )
+    _binary_cache: Dict[str, Optional[str]] = {}
+
+    @staticmethod
+    def _resolve_binary(name: str) -> Optional[str]:
+        """Absolute path of ping/curl from a trusted system dir, or None."""
+        if name in PingEngine._binary_cache:
+            return PingEngine._binary_cache[name]
+        found = None
+        if platform.system().lower() == 'windows':
+            system_root = os.environ.get('SystemRoot', r'C:\Windows')
+            candidate = os.path.join(system_root, 'System32', name + '.exe')
+            if os.path.isfile(candidate):
+                found = candidate
+        else:
+            found = shutil.which(
+                name, path=os.pathsep.join(PingEngine._TRUSTED_DIRS_POSIX))
+        PingEngine._binary_cache[name] = found
+        return found
+
     @staticmethod
     def _build_proxy_url() -> Optional[str]:
-        """Build curl-compatible proxy URL. Handles IPv6 and URL-encodes credentials."""
+        """Credential-free proxy URL (safe for argv/logs).
+
+        Credentials are never embedded here (C2): they reach curl
+        only through the stdin config from _proxy_curl_config().
+        Credentials embedded in PROXY_URL itself are stripped, not
+        used; the CLI rejects them outright.
+        """
         if not PingEngine.PROXY_URL:
             return None
 
@@ -52,20 +86,63 @@ class PingEngine:
         host = parsed.hostname
         port = parsed.port
         if not scheme or not host or not port:
-            return PingEngine.PROXY_URL
+            return None
 
         if ':' in host and not host.startswith('['):
             host_part = f"[{host}]"
         else:
             host_part = host
 
-        auth = ''
-        if PingEngine.PROXY_USER and PingEngine.PROXY_PASS:
-            user = quote(PingEngine.PROXY_USER, safe='')
-            pw = quote(PingEngine.PROXY_PASS, safe='')
-            auth = f"{user}:{pw}@"
+        return f"{scheme}://{host_part}:{port}"
 
-        return f"{scheme}://{auth}{host_part}:{port}"
+    @staticmethod
+    def _curl_config_escape(value: str) -> str:
+        return value.replace('\\', '\\\\').replace('"', '\\"')
+
+    @staticmethod
+    def _proxy_curl_config() -> Optional[str]:
+        """curl config text carrying the proxy (and credentials).
+
+        Delivered via `curl -K -` on stdin so the password never
+        appears in the process list (C2).
+        """
+        proxy_url = PingEngine._build_proxy_url()
+        if not proxy_url:
+            return None
+        lines = [f'proxy = "{PingEngine._curl_config_escape(proxy_url)}"']
+        if PingEngine.PROXY_USER:
+            user = PingEngine.PROXY_USER
+            if PingEngine.PROXY_PASS:
+                user = f"{user}:{PingEngine.PROXY_PASS}"
+            lines.append(
+                f'proxy-user = "{PingEngine._curl_config_escape(user)}"')
+        return '\n'.join(lines) + '\n'
+
+    @staticmethod
+    def _build_http_url(target: Dict[str, Any]) -> Optional[str]:
+        """Rebuild an http(s) URL from a parsed target, or None.
+
+        Defense in depth for C1: even if a caller bypasses
+        TargetParser, only http/https is ever handed to curl, and
+        IPv6 hosts are bracketed.
+        """
+        host = target.get('host') or ''
+        scheme = (target.get('scheme') or 'https').lower()
+        if scheme not in ('http', 'https') or not host:
+            return None
+        if host.startswith('-') or any(
+                c.isspace() or ord(c) < 32 for c in host):
+            return None
+        host_part = host
+        if ':' in host and not host.startswith('['):
+            host_part = f'[{host}]'
+        url = f'{scheme}://{host_part}'
+        if target.get('port'):
+            url += f":{target['port']}"
+        url += target.get('path') or '/'
+        if target.get('query'):
+            url += f"?{target['query']}"
+        return url
 
     @staticmethod
     def proxy_display_url() -> Optional[str]:
@@ -139,20 +216,28 @@ class PingEngine:
         r.resolved_ip = ip
         r.ip_family = family
 
+        ping_bin = PingEngine._resolve_binary('ping')
+        if not ping_bin:
+            r.error = 'ping not found in a trusted system directory'
+            r.status = 'Error'
+            return r
+
         system = platform.system().lower()
         if system == 'windows':
             w_ms = max(1, int(round(timeout * 1000)))
-            cmd = ['ping', '-n', str(count), '-w', str(w_ms), '--', host]
+            cmd = [ping_bin, '-n', str(count), '-w', str(w_ms), '--', host]
         elif system == 'darwin':
             w_ms = max(1, int(round(timeout * 1000)))
-            cmd = ['ping', '-c', str(count), '-W', str(w_ms), '--', host]
+            cmd = [ping_bin, '-c', str(count), '-W', str(w_ms), '--', host]
         else:
-            cmd = ['ping', '-c', str(count), '-W', f'{timeout:.2f}', '--', host]
+            cmd = [ping_bin, '-c', str(count), '-W', f'{timeout:.2f}',
+                   '--', host]
 
         process = None
         try:
             process = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                cmd, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
 
             start = time.time()
@@ -328,14 +413,17 @@ class PingEngine:
     def ping_http(target: Dict[str, Any], count: int, timeout: float,
                   stop_event: threading.Event) -> PingResult:
         host = target['host']
-        scheme = target.get('scheme') or 'https'
         port = target.get('port')
-        path = target.get('path') or '/'
-        query = target.get('query') or ''
 
         r = PingResult(target=host, method='HTTP')
         r.port = port
         r.attempts = count
+
+        url = PingEngine._build_http_url(target)
+        if url is None:
+            r.error = 'Invalid target (only http/https URLs are allowed)'
+            r.status = 'Error'
+            return r
 
         ip, family, dns_ms, dns_err = DNSResolver.resolve(host, timeout)
         if dns_ms is not None:
@@ -348,20 +436,20 @@ class PingEngine:
         r.resolved_ip = ip
         r.ip_family = family
 
+        curl_bin = PingEngine._resolve_binary('curl')
+        if not curl_bin:
+            r.error = 'curl not installed (required for HTTP)'
+            r.status = 'Error'
+            return r
         try:
-            subprocess.run(['curl', '--version'],
+            # -q first: never read ~/.curlrc (H4).
+            subprocess.run([curl_bin, '-q', '--version'],
+                           stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=2, check=True)
         except Exception:
             r.error = 'curl not installed (required for HTTP)'
             r.status = 'Error'
             return r
-
-        url = f"{scheme}://{host}"
-        if port:
-            url += f":{port}"
-        url += path
-        if query:
-            url += f"?{query}"
 
         curl_fmt = '%{time_total}|%{http_code}|%{time_connect}|%{time_starttransfer}'
 
@@ -371,7 +459,9 @@ class PingEngine:
         status_codes: List[int] = []
         last_curl_error: Optional[str] = None
 
-        proxy_url = PingEngine._build_proxy_url()
+        # Proxy (with credentials) goes to curl via stdin config,
+        # never argv, so it cannot leak via the process list (C2).
+        proxy_config = PingEngine._proxy_curl_config()
         timeout_str = f'{timeout:.2f}'
 
         for _ in range(count):
@@ -381,20 +471,43 @@ class PingEngine:
                 return r
 
             cmd = [
-                'curl', '-s', '-L', '-o', PingEngine.NULL_DEVICE,
+                # -q must be first: ignore ~/.curlrc (H4).
+                curl_bin, '-q', '-s', '-L', '-o', PingEngine.NULL_DEVICE,
                 '-w', curl_fmt,
+                # Only http/https, including after redirects (C1);
+                # bounded redirects and response size (C12).
+                '--proto', '=http,https',
+                '--proto-redir', '=http,https',
+                '--max-redirs', '5',
+                '--max-filesize', '1048576',
                 '--connect-timeout', timeout_str,
                 '--max-time', timeout_str,
             ]
-            if proxy_url:
-                cmd.extend(['-x', proxy_url])
-            cmd.append(url)
+            if proxy_config:
+                cmd.extend(['-K', '-'])
+            cmd.extend(['--', url])
 
             process = None
             try:
                 process = subprocess.Popen(
-                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                    cmd,
+                    stdin=subprocess.PIPE if proxy_config
+                    else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
                 )
+                if proxy_config:
+                    # Small config: write it and close stdin now so
+                    # curl can start; communicate() below then only
+                    # drains stdout/stderr.
+                    try:
+                        process.stdin.write(proxy_config)
+                    except (BrokenPipeError, OSError):
+                        pass
+                    finally:
+                        try:
+                            process.stdin.close()
+                        except Exception:
+                            pass
                 start = time.time()
                 overall = timeout + 5
                 while process.poll() is None:
